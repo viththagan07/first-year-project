@@ -112,8 +112,8 @@ Servo servos[8];
 // Sesame Distro Board V1 Pinout (Deprecated - Old Revision)
 //const int servoPins[8] = {15, 2, 23, 19, 4, 16, 17, 18};
 
-// Lolin S2 Mini Pinout
-const int servoPins[8] = {4, 5, 6, 7, 10, 11, 12, 13};  // ESP32-S3
+// ESP32-S3 signal GPIOs in ServoName order: R1, R2, L1, L2, R4, R3, L3, L4
+const int servoPins[8] = {39, 41, 37, 1, 42, 40, 38, 2};
 
 // Subtrim values for each servo (offset in degrees)
 int8_t servoSubtrim[8] = {0, 0, 0, 0, 0, 0, 0, 0};
