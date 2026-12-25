@@ -46,6 +46,7 @@ extern void setFaceWithMode(const String& faceName, FaceAnimMode mode);
 extern void delayWithFace(unsigned long ms);
 extern void enterIdle();
 extern bool pressingCheck(String cmd, int ms);
+extern void reportServoPwm(const char* phase);
 
 // Pose/animation prototypes
 void runRestPose();
@@ -72,20 +73,26 @@ void runTurnRight();
 // numbers above stable for GPIOs, subtrim and manual motor commands.
 struct Limb {
   ServoName hip, leg;
-  uint8_t hipForward, hipBackward;
-  uint8_t legUp, legDown;
+  int8_t forwardSign, liftDegrees;
 
   void swingHip(bool forward) const {
-    setServoAngle(hip, forward ? hipForward : hipBackward);
+    // Shift the whole stroke away from an endpoint. R2 stands at 0 degrees,
+    // so clipping a symmetric stroke there would lose half its travel.
+    constexpr int halfStride = 8;
+    const int center = constrain((int)standAngles[hip], halfStride, 180 - halfStride);
+    setServoAngle(hip, center + (forward ? halfStride : -halfStride) * forwardSign);
   }
+
+  void lift() const { setServoAngle(leg, constrain(standAngles[leg] + liftDegrees, 0, 180)); }
+  void plant() const { setServoAngle(leg, standAngles[leg]); }
 };
 
-// Gait endpoints are separate from the measured standing pose.
-//                          hip leg  hip F/B   leg up/down
-constexpr Limb frontLeft  = {L2, L4,  10,  78,   38,  10};
-constexpr Limb frontRight = {R2, R4, 170, 102,  143, 171};
-constexpr Limb backLeft   = {L1, L3, 106, 164,  148, 176};
-constexpr Limb backRight  = {R1, R3,  76,  18,   42,  14};
+// Start with short lifts toward mid-travel from the measured standing angles.
+//                          hip leg  forward  lift
+constexpr Limb frontLeft  = {L2, L4,    -1,   -12};
+constexpr Limb frontRight = {R2, R4,     1,    12};
+constexpr Limb backLeft   = {L1, L3,    -1,    12};
+constexpr Limb backRight  = {R1, R3,     1,   -12};
 
 // ====== POSES ======
 inline void runRestPose() {
@@ -397,17 +404,17 @@ inline void runCrabPose() {
 // --- MOVEMENT ANIMATIONS ---
 // Both sides stride together for walking. For a turn, the inside pair
 // strides backward while the outside pair strides forward.
-inline void runGait(const String& cmd) {
+inline void runGait(const String& cmd, bool testCycle = false) {
   const bool leftForward = cmd == "forward" || cmd == "right";
   const bool rightForward = cmd == "forward" || cmd == "left";
   setFaceWithMode("walk", FACE_ANIM_LOOP);
 
   // Establish support even if the previous command was Rest.
-  setServoAngle(frontLeft.leg, frontLeft.legDown);
-  setServoAngle(backRight.leg, backRight.legDown);
+  frontLeft.plant();
+  backRight.plant();
   if (!pressingCheck(cmd, frameDelay)) return;
-  setServoAngle(frontRight.leg, frontRight.legUp);
-  setServoAngle(backLeft.leg, backLeft.legUp);
+  frontRight.lift();
+  backLeft.lift();
   if (!pressingCheck(cmd, frameDelay)) return;
 
   while (currentCommand == cmd) {
@@ -418,12 +425,13 @@ inline void runGait(const String& cmd) {
     frontLeft.swingHip(!leftForward);
     backRight.swingHip(!rightForward);
     if (!pressingCheck(cmd, frameDelay)) return;
+    if (testCycle) reportServoPwm("swing-R2-L1");
 
     // Land both feet before lifting the other diagonal.
-    setServoAngle(frontRight.leg, frontRight.legDown);
-    setServoAngle(backLeft.leg, backLeft.legDown);
-    setServoAngle(frontLeft.leg, frontLeft.legUp);
-    setServoAngle(backRight.leg, backRight.legUp);
+    frontRight.plant();
+    backLeft.plant();
+    frontLeft.lift();
+    backRight.lift();
     if (!pressingCheck(cmd, frameDelay)) return;
 
     frontLeft.swingHip(leftForward);
@@ -431,11 +439,16 @@ inline void runGait(const String& cmd) {
     frontRight.swingHip(!rightForward);
     backLeft.swingHip(!leftForward);
     if (!pressingCheck(cmd, frameDelay)) return;
+    if (testCycle) {
+      reportServoPwm("swing-L2-R1");
+      currentCommand = "";
+      break;
+    }
 
-    setServoAngle(frontLeft.leg, frontLeft.legDown);
-    setServoAngle(backRight.leg, backRight.legDown);
-    setServoAngle(frontRight.leg, frontRight.legUp);
-    setServoAngle(backLeft.leg, backLeft.legUp);
+    frontLeft.plant();
+    backRight.plant();
+    frontRight.lift();
+    backLeft.lift();
     if (!pressingCheck(cmd, frameDelay)) return;
   }
 

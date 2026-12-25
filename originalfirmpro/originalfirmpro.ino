@@ -4,6 +4,7 @@
 #include <ESPmDNS.h>
 #include <Wire.h>
 #include <esp32-hal-ledc.h>
+#include <driver/gpio.h>
 #include <Preferences.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
@@ -51,6 +52,7 @@ DNSServer dnsServer;
 const byte DNS_PORT = 53;
 
 Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, OLED_RESET);
+bool oledReady = false;
 WebServer server(80);
 
 // Global state for animations
@@ -814,21 +816,22 @@ void setup() {
   Serial.begin(115200);
   randomSeed(micros());
   
-  // I2C Init for ESP32
-  Wire.begin(I2C_SDA, I2C_SCL);
-
-  // OLED Init
-  if (!display.begin(SSD1306_SWITCHCAPVCC, OLED_I2C_ADDR)) {
-    Serial.println(F("SSD1306 allocation failed."));
-    while (1);
+  // An absent OLED must not stall servo timing with repeated I2C retries.
+  if (Wire.begin(I2C_SDA, I2C_SCL)) {
+    Wire.beginTransmission(OLED_I2C_ADDR);
+    oledReady = Wire.endTransmission() == 0 &&
+                display.begin(SSD1306_SWITCHCAPVCC, OLED_I2C_ADDR, true, false);
   }
-  
-  display.clearDisplay();
-  display.setTextColor(SSD1306_WHITE);
-  display.setTextSize(1);
-  display.setCursor(0,0);
-  display.println(F("Setting up WiFi..."));
-  display.display();
+  if (oledReady) {
+    display.clearDisplay();
+    display.setTextColor(SSD1306_WHITE);
+    display.setTextSize(1);
+    display.setCursor(0,0);
+    display.println(F("Setting up WiFi..."));
+    display.display();
+  } else {
+    Serial.println(F("OLED unavailable; continuing without display"));
+  }
 
   // --- WIFI CONFIGURATION ---
   // Don't write credentials to NVS flash: runtime WiFi setup is session-only
@@ -972,7 +975,27 @@ void loop() {
       if (buffer_pos > 0) {
         command_buffer[buffer_pos] = '\0';
         int motorNum, angle;
+        if (strcmp(command_buffer, "pwm") == 0) {
+          reportServoPwm("idle");
+          buffer_pos = 0;
+          return;
+        }
         recordInput();
+        if (strcmp(command_buffer, "test forward") == 0) {
+          buffer_pos = 0;
+          for (int i = 0; i < 8; ++i) {
+            if (servoTargets[i] != standAngles[i] || currentCommand.length()) {
+              Serial.println(F("TEST cancelled: select Stand first"));
+              return;
+            }
+          }
+          exitIdle();
+          currentCommand = "forward";
+          runGait("forward", true);
+          if (!currentCommand.length()) reportServoPwm("returned");
+          Serial.println(F("TEST done"));
+          return;
+        }
         if(strcmp(command_buffer, "run walk") == 0 || strcmp(command_buffer, "rn wf") == 0) { currentCommand = "forward"; runWalkPose(); currentCommand = ""; }
         else if(strcmp(command_buffer, "rn wb") == 0) { currentCommand = "backward"; runWalkBackward(); currentCommand = ""; }
         else if(strcmp(command_buffer, "rn tl") == 0) { currentCommand = "left"; runTurnLeft(); currentCommand = ""; }
@@ -1066,6 +1089,7 @@ void loop() {
 
 // Function to update the robot's face
 void updateFaceBitmap(const unsigned char* bitmap) {
+  if (!oledReady) return;
   display.clearDisplay();
   display.drawBitmap(0, 0, bitmap, 128, 64, SSD1306_WHITE);
   display.display();
@@ -1229,6 +1253,38 @@ void updateIdleBlink() {
 }
 
 // ====== HELPERS ======
+// Sample the actual pin levels for diagnostics only. Enabling the GPIO input
+// buffer leaves LEDC in control of the output. This cannot sense shaft motion.
+void reportServoPwm(const char* phase) {
+  uint32_t rise[8] = {}, width[8] = {};
+  bool high[8];
+  for (int i = 0; i < 8; ++i) {
+    const gpio_num_t pin = (gpio_num_t)servoPins[i];
+    gpio_input_enable(pin);
+    high[i] = gpio_get_level(pin);
+  }
+  // Ignore any pulse already in progress. Allow two full periods for the
+  // first complete pulse, even if the duty was updated just before this call.
+  const uint32_t start = micros();
+  while ((uint32_t)(micros() - start) < 2 * SERVO_PERIOD_US + SERVO_MAX_US) {
+    for (int i = 0; i < 8; ++i) {
+      const bool level = gpio_get_level((gpio_num_t)servoPins[i]);
+      if (level == high[i]) continue;
+      high[i] = level;
+      const uint32_t now = micros();
+      if (level) rise[i] = now;
+      else if (rise[i]) width[i] = now - rise[i];
+    }
+  }
+  Serial.printf("PWM %s OLED=%d ms=%lu\n", phase, oledReady, millis());
+  for (int i = 0; i < 8; ++i) {
+    Serial.printf("%s pin=%d stand=%d target=%d duty=%lu us=%lu\n",
+                  ServoNames[i].c_str(), servoPins[i], standAngles[i], servoTargets[i],
+                  (unsigned long)ledcRead(servoPins[i]), (unsigned long)width[i]);
+  }
+  Serial.println(F("PWM end"));
+}
+
 void writeServoAngle(uint8_t channel, int angle) {
   const int command = constrain(angle, 0, 180);
   const int target = constrain(command + servoSubtrim[channel], 0, 180);
@@ -1276,6 +1332,7 @@ void recordInput() {
 }
 
 void updateWifiInfoScroll() {
+  if (!oledReady) return;
   // Don't show WiFi info if first input has been received
   if (firstInputReceived) {
     if (showingWifiInfo) {

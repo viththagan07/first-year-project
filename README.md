@@ -24,4 +24,13 @@ These are the firmware defaults. The old L2-only setting does not add another of
 3. To fine-tune the pose, adjust the sliders a few degrees at a time. Stop if a joint binds or contacts the body.
 4. Check all eight values, press **Save all standing angles**, and wait for confirmation. Saving records the displayed targets without moving the motors again.
 
-To restore the defaults, enter the table values and save. Walking and gesture endpoints are defined separately in `movement-sequences.h` and need their own physical checks.
+To restore the defaults, enter the table values and save. Walking and turning use the saved angles as a reference. Each hip sweeps 16° in total and each leg lifts 12° from its standing target. Near a hip travel limit, the sweep shifts inward so both endpoints stay in range. Gesture angles remain separate.
+
+## USB walking check
+
+For the ESP32-S3 native USB port, select **USB Mode → Hardware CDC and JTAG** and **USB CDC On Boot → Enabled** before uploading. Open Serial Monitor at 115200 baud with a newline ending. If the OLED is absent at startup, the controller skips display writes.
+
+- `pwm` samples all eight output pins without commanding movement. Each line reports the GPIO, saved angle, commanded angle, LEDC duty and sampled pulse width in microseconds.
+- `test forward` starts only from Stand. Support the robot with the feet clear before sending it. The test runs one short forward cycle, reports both diagonals, returns to Stand and prints `TEST done`.
+
+These checks measure signals at the ESP32. Verify physical joint movement by observation.
