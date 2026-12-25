@@ -239,9 +239,10 @@ R"rawliteral(    /* Pose Grid */
     .motor-slider {
       margin: 15px 0;
     }
-    .motor-slider label {
+    #motorControlPanel .motor-slider label {
       display: flex;
       justify-content: space-between;
+      gap: 12px;
       font-size: 12px;
       color: #aaa;
       margin-bottom: 5px;
@@ -571,44 +572,47 @@ R"rawliteral(        <div style="margin-top: 15px;">
     <div class="settings-content">
       <h3>Manual Motor Control</h3>
       <div class="lock-indicator" id="lockIndicator">Locked during animations</div>
+      <p id="motorStatus" role="status" style="font-size:13px"></p>
       
       <div class="settings-section">
         <div class="motor-controls">
           <div class="motor-slider">
-            <label><span>S0 R1</span><span id="m1val">90&deg;</span></label>
+            <label for="motor1"><span>S0 R1 &middot; Back right hip</span><span id="m1val"></span></label>
             <input type="range" id="motor1" min="0" max="180" value="90" oninput="updateMotor(1, this.value)">
           </div>
           <div class="motor-slider">
-            <label><span>S1 R2</span><span id="m2val">90&deg;</span></label>
+            <label for="motor2"><span>S1 R2 &middot; Front right hip</span><span id="m2val"></span></label>
             <input type="range" id="motor2" min="0" max="180" value="90" oninput="updateMotor(2, this.value)">
           </div>
           <div class="motor-slider">
-            <label><span>S2 L1</span><span id="m3val">90&deg;</span></label>
+            <label for="motor3"><span>S2 L1 &middot; Back left hip</span><span id="m3val"></span></label>
             <input type="range" id="motor3" min="0" max="180" value="90" oninput="updateMotor(3, this.value)">
           </div>
           <div class="motor-slider">
-            <label><span>S3 L2</span><span id="m4val">90&deg;</span></label>
+            <label for="motor4"><span>S3 L2 &middot; Front left hip</span><span id="m4val"></span></label>
             <input type="range" id="motor4" min="0" max="180" value="90" oninput="updateMotor(4, this.value)">
           </div>
           <div class="motor-slider">
-            <label><span>S4 R4</span><span id="m5val">90&deg;</span></label>
+            <label for="motor5"><span>S4 R4 &middot; Front right leg</span><span id="m5val"></span></label>
             <input type="range" id="motor5" min="0" max="180" value="90" oninput="updateMotor(5, this.value)">
           </div>
           <div class="motor-slider">
-            <label><span>S5 R3</span><span id="m6val">90&deg;</span></label>
+            <label for="motor6"><span>S5 R3 &middot; Back right leg</span><span id="m6val"></span></label>
             <input type="range" id="motor6" min="0" max="180" value="90" oninput="updateMotor(6, this.value)">
           </div>
           <div class="motor-slider">
-            <label><span>S6 L3</span><span id="m7val">90&deg;</span></label>
+            <label for="motor7"><span>S6 L3 &middot; Back left leg</span><span id="m7val"></span></label>
             <input type="range" id="motor7" min="0" max="180" value="90" oninput="updateMotor(7, this.value)">
           </div>
           <div class="motor-slider">
-            <label><span>S7 L4</span><span id="m8val">90&deg;</span></label>
+            <label for="motor8"><span>S7 L4 &middot; Front left leg</span><span id="m8val"></span></label>
             <input type="range" id="motor8" min="0" max="180" value="90" oninput="updateMotor(8, this.value)">
           </div>
         </div>
       </div>
 
+      <p id="standStatus" role="status" style="font-size:13px"></p>
+      <button type="button" class="btn-save" id="saveStand" disabled onclick="saveStandAngles()">Save all standing angles</button>
       <button class="btn-close" onclick="closeMotorControl()">Close</button>
     </div>
   </div>
@@ -909,12 +913,62 @@ function pose(name) {
   fetch('/cmd?pose=' + name).catch(console.log); 
 }
 
-function updateMotor(motorNum, value) {
-  if (motorsLocked) return;
-  document.getElementById('m' + motorNum + 'val').textContent = value + '\u00B0';
-  if (!canSendCommand()) return;
-  incrementQueue();
-  fetch('/cmd?motor=' + motorNum + '&value=' + value).catch(console.log);
+// Keep the final slider value even when a drag generates many input events.
+const pendingMotors = new Map();
+const motorStatus = document.getElementById('motorStatus');
+const saveStand = document.getElementById('saveStand');
+const standStatus = document.getElementById('standStatus');
+const motorSliders = document.querySelectorAll('#motorControlPanel input[type="range"]');
+let motorSending = false;
+let savingStand = false;
+
+async function updateMotor(motorNum, value) {
+  if (motorsLocked || savingStand) return;
+  pendingMotors.set(motorNum, value);
+  if (motorSending) return;
+  motorSending = true;
+  saveStand.disabled = true;
+  standStatus.textContent = 'Save to use all eight angles for Stand and startup.';
+  try {
+    while (pendingMotors.size) {
+      const [n, angle] = pendingMotors.entries().next().value;
+      pendingMotors.delete(n);
+      const response = await fetch('/cmd?motor=' + n + '&value=' + angle, {cache:'no-store'});
+      if (!response.ok) throw new Error();
+      document.getElementById('m' + n + 'val').textContent = angle + '\u00B0';
+    }
+    saveStand.disabled = motorsLocked;
+  } catch {
+    pendingMotors.clear();
+    motorSliders.forEach(slider => slider.disabled = true);
+    standStatus.textContent = '';
+    motorStatus.textContent = 'Command failed. Reopen Manual Motor Control to check the angles.';
+  } finally {
+    motorSending = false;
+  }
+}
+
+async function saveStandAngles() {
+  if (motorSending || motorsLocked || savingStand || saveStand.disabled) return;
+  savingStand = true;
+  saveStand.disabled = true;
+  const body = new URLSearchParams();
+  motorSliders.forEach(slider => {
+    body.set(slider.id, slider.value);
+    slider.disabled = true;
+  });
+  standStatus.textContent = 'Saving standing angles…';
+  try {
+    const response = await fetch('/api/stand', {method: 'POST', body});
+    if (!response.ok) throw new Error(await response.text());
+    standStatus.textContent = 'All eight angles saved for Stand and startup.';
+  } catch (err) {
+    standStatus.textContent = err.message || 'Could not save standing angles.';
+  } finally {
+    savingStand = false;
+    motorSliders.forEach(slider => slider.disabled = motorsLocked);
+    saveStand.disabled = motorsLocked;
+  }
 }
 
 function openSettings() {
@@ -979,11 +1033,37 @@ function closeSettings() {
   document.getElementById('settingsPanel').style.display = 'none'; 
 }
 
-function openMotorControl() {
+async function openMotorControl() {
   document.getElementById('motorControlPanel').style.display = 'block';
+  motorSliders.forEach(slider => slider.disabled = true);
+  saveStand.disabled = true;
+  standStatus.textContent = '';
+  motorStatus.textContent = 'Reading motor targets…';
+  try {
+    const state = await fetch('/api/status', {cache:'no-store'}).then(r => r.json());
+    if (state.currentCommand || state.pawBusy || motorsLocked || motorSending || savingStand) {
+      motorStatus.textContent = 'Wait for movement to finish, then reopen this panel.';
+      return;
+    }
+    if (!state.servoTargets || state.servoTargets.length !== 8 ||
+        state.servoTargets.some(angle => angle < 0 || angle > 180)) throw new Error();
+    motorSliders.forEach((slider, i) => {
+      slider.value = state.servoTargets[i];
+      document.getElementById('m' + (i+1) + 'val').textContent = slider.value + '\u00B0';
+      slider.disabled = false;
+    });
+    motorStatus.textContent = 'Angles show the last commands sent to the servos.';
+    standStatus.textContent = state.servoTargets.every((a, i) => a === state.standAngles[i])
+      ? 'All eight angles match the standing pose.'
+      : 'Save to use all eight angles for Stand and startup.';
+    saveStand.disabled = false;
+  } catch {
+    motorStatus.textContent = 'Motor targets unavailable. Check the connection and reopen this panel.';
+  }
 }
 
 function closeMotorControl() {
+  pendingMotors.clear();
   document.getElementById('motorControlPanel').style.display = 'none';
 }
 

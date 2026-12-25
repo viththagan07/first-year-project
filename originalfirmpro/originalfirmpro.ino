@@ -3,7 +3,8 @@
 #include <DNSServer.h>
 #include <ESPmDNS.h>
 #include <Wire.h>
-#include <ESP32Servo.h>
+#include <esp32-hal-ledc.h>
+#include <Preferences.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
 #include "face-bitmaps.h"
@@ -101,7 +102,13 @@ const uint32_t WIFI_SETUP_START_DELAY_MS = 300;  // let the HTTP response flush 
 // Pin numbers are coorisponding to the ESP32 GPIO pins and may differ based on which board you use.
 // If you are using a different board, please adjust the servoPins array accordingly.
 // ======================================================================
-Servo servos[8];
+// One independent LEDC output per servo. All eight share a 50 Hz time base.
+constexpr uint32_t SERVO_HZ = 50;
+constexpr uint8_t SERVO_BITS = 14;
+constexpr uint32_t SERVO_PERIOD_US = 1000000 / SERVO_HZ;
+// Preserve the effective pulse limits of the previous driver (it capped at 2500 us).
+constexpr uint32_t SERVO_MIN_US = 732;
+constexpr uint32_t SERVO_MAX_US = 2500;
 // Sesame Distro Board V3.2 Pinout (Current)
 // (Also applies to old revs V3.1/V3.0 [non-functional/experimental] if you already own one)
 //const int servoPins[8] = {4, 5, 6, 7, 10, 11, 12, 13};
@@ -118,6 +125,66 @@ const int servoPins[8] = {39, 41, 37, 1, 42, 40, 38, 2};
 // Subtrim values for each servo (offset in degrees)
 int8_t servoSubtrim[8] = {0, 0, 0, 0, 0, 0, 0, 0};
 
+// Last accepted manual-scale targets, before subtrim. These are commands,
+// not measurements of the servo shafts. -1 means no successful write yet.
+int servoTargets[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
+
+// Absolute slider angles before subtrim, in ServoName order.
+//                        R1  R2  L1  L2  R4   R3  L3   L4
+uint8_t standAngles[8] = {60,  0, 27, 10, 31, 138,  7, 147};
+
+void loadStandAngles() {
+  // Only a complete pose saved by this controller overrides the defaults.
+  // The old l2Stand key is already accounted for in the measured 10 degrees.
+  Preferences prefs;
+  if (!prefs.begin("sesame-servo", true)) return;
+  uint8_t saved[8];
+  const bool complete = prefs.getBytesLength("standV1") == sizeof(saved) &&
+      prefs.getBytes("standV1", saved, sizeof(saved)) == sizeof(saved);
+  prefs.end();
+  if (!complete) return;
+  for (uint8_t angle : saved) {
+    if (angle > 180) return;
+  }
+  memcpy(standAngles, saved, sizeof(saved));
+}
+
+void handleSaveStand() {
+  if (currentCommand.length()
+#if SESAME_ENABLE_PAW_CONTROL
+      || PawControl::busy()
+#endif
+  ) {
+    server.send(409, "text/plain", "Stop movement before saving.");
+    return;
+  }
+  // Check the entire preview before writing anything. Support an older open
+  // controller tab by changing only L2 for its original single-angle request.
+  const bool onlyL2 = server.uri() == "/api/l2/stand";
+  uint8_t next[8];
+  memcpy(next, standAngles, sizeof(next));
+  for (uint8_t i = 0; i < 8; ++i) {
+    if (onlyL2 && i != L2) continue;
+    const int target = servoTargets[i];
+    const String field = onlyL2 ? String("angle") : "motor" + String(i + 1);
+    if (target < 0 || target > 180 || server.arg(field) != String(target)) {
+      server.send(409, "text/plain", "Motor targets changed. Reopen Manual Motor Control.");
+      return;
+    }
+    next[i] = target;
+  }
+  if (memcmp(next, standAngles, sizeof(next)) != 0) {
+    Preferences prefs;
+    if (!prefs.begin("sesame-servo", false) ||
+        prefs.putBytes("standV1", next, sizeof(next)) != sizeof(next)) {
+      server.send(500, "text/plain", "Could not save the standing pose.");
+      return;
+    }
+    prefs.end();
+    memcpy(standAngles, next, sizeof(next));
+  }
+  server.send(200, "text/plain", "OK");
+}
 
 // Animation constants
 int frameDelay = 100;
@@ -320,17 +387,15 @@ void handleCommandWeb() {
     server.send(200, "text/plain", "OK");
   }
   else if (server.hasArg("motor") && server.hasArg("value")) {
-    int motorNum = server.arg("motor").toInt();
-    int servoIdx = servoNameToIndex(server.arg("motor"));
+    const int motorNum = server.arg("motor").toInt();
+    const int servoIdx = (motorNum >= 1 && motorNum <= 8)
+        ? motorNum - 1 : servoNameToIndex(server.arg("motor"));
     int angle = server.arg("value").toInt();
-    if (motorNum >= 1 && motorNum <= 8 && angle >= 0 && angle <= 180) {
-      setServoAngle(motorNum - 1, angle); // Convert 1-based to 0-based index
-      recordInput();
-      server.send(200, "text/plain", "OK");
-    } else if (servoIdx != -1 && angle >= 0 && angle <= 180) {
+    if (servoIdx != -1 && angle >= 0 && angle <= 180) {
       setServoAngle(servoIdx, angle);
       recordInput();
-      server.send(200, "text/plain", "OK");
+      if (servoTargets[servoIdx] == angle) server.send(200, "text/plain", "OK");
+      else server.send(409, "text/plain", "Motor target not applied");
     } else {
       server.send(400, "text/plain", "Invalid motor or angle");
     }
@@ -361,6 +426,17 @@ void handleSetSettings() {
 // API endpoint for network clients to get robot status
 void handleGetStatus() {
   String json = "{";
+  json += "\"servoTargets\":[";
+  for (int i = 0; i < 8; ++i) {
+    if (i) json += ',';
+    json += String(servoTargets[i]);
+  }
+  json += "],\"standAngles\":[";
+  for (int i = 0; i < 8; ++i) {
+    if (i) json += ',';
+    json += String(standAngles[i]);
+  }
+  json += "],\"l2StandAngle\":" + String(standAngles[L2]) + ",";
 #if SESAME_ENABLE_PAW_CONTROL
   json += PawControl::busy() ? "\"pawBusy\":true," : "\"pawBusy\":false,";
 #endif
@@ -803,6 +879,8 @@ void setup() {
   // API endpoints for network communication
   server.on("/api/status", handleGetStatus);
   server.on("/api/command", handleApiCommand);
+  server.on("/api/stand", HTTP_POST, handleSaveStand);
+  server.on("/api/l2/stand", HTTP_POST, handleSaveStand);
 #if SESAME_ENABLE_PAW_CONTROL
   server.on("/api/paw", HTTP_POST, handlePaw);
 #endif
@@ -819,21 +897,21 @@ void setup() {
   
   server.begin();
 
-  // PWM Init
-  ESP32PWM::allocateTimer(0);
-  ESP32PWM::allocateTimer(1);
-  ESP32PWM::allocateTimer(2);
-  ESP32PWM::allocateTimer(3);
-  
-  for (int i = 0; i < 8; i++) {
-    servos[i].setPeriodHertz(50);
-    // Map 0-180 to approx 732-2929us
-    servos[i].attach(servoPins[i], 732, 2929);
+  // ESP32Servo 6.0.0 can route several S3 pins to the same MCPWM signal.
+  // Assign distinct LEDC channels before sending any standing targets.
+  for (uint8_t i = 0; i < 8; i++) {
+    if (!ledcAttachChannel(servoPins[i], SERVO_HZ, SERVO_BITS, i)) {
+      Serial.printf("Servo PWM failed: %s on GPIO %d\n", ServoNames[i].c_str(), servoPins[i]);
+      for (uint8_t j = 0; j < i; j++) ledcDetach(servoPins[j]);
+      return;
+    }
   }
-  delay(10);
+  Serial.println(F("Servo PWM ready: 8 independent LEDC channels"));
+
+  loadStandAngles();
   
-  // Show rest face on startup without moving motors
-  setFace("rest");
+  // Use the same staggered, subtrimmed targets as the Stand command.
+  runStandPose(1);
   
   Serial.println(F("HTTP server & Captive Portal started."));
 }
@@ -1152,7 +1230,16 @@ void updateIdleBlink() {
 
 // ====== HELPERS ======
 void writeServoAngle(uint8_t channel, int angle) {
-  servos[channel].write(constrain(angle + servoSubtrim[channel], 0, 180));
+  const int command = constrain(angle, 0, 180);
+  const int target = constrain(command + servoSubtrim[channel], 0, 180);
+  const uint32_t pulseUs = SERVO_MIN_US + (SERVO_MAX_US - SERVO_MIN_US) * target / 180;
+  const uint32_t duty = (pulseUs * (1UL << SERVO_BITS) + SERVO_PERIOD_US / 2) / SERVO_PERIOD_US;
+  if (ledcWrite(servoPins[channel], duty)) {
+    servoTargets[channel] = command;
+  } else {
+    servoTargets[channel] = -1;
+    Serial.printf("Servo write failed: %s on GPIO %d\n", ServoNames[channel].c_str(), servoPins[channel]);
+  }
 }
 
 void setServoAngle(uint8_t channel, int angle) { 

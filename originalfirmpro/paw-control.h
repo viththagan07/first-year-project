@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stdint.h>
+#include "movement-sequences.h"
 
 // All angles are logical, before per-servo subtrim. The normal servo writer
 // also remembers its last targets so a new session can ease out of any pose.
@@ -10,7 +11,9 @@ Phase phase = Idle;
 uint32_t lastFrame = 0, lastWrite = 0;
 uint32_t lastStep[8] = {};
 uint8_t nextChannel = 0;
-int hip = 135, knee = 90;
+// The joystick's sweep is independent of the resting hip angle.
+constexpr int waveCenter = 135;
+int hip = waveCenter, knee = 90;
 int position[8] = {90, 90, 90, 90, 90, 90, 90, 90};
 constexpr uint32_t timeoutMs = 1200;
 
@@ -35,8 +38,7 @@ inline void start(uint32_t now) {
 inline void aim(uint32_t now, int x, int y) {
   if (phase == Waiting) phase = Sitting;
   lastFrame = now;
-  // The stock poses span R1 90..180 and R3 0..180 degrees.
-  hip = 135 + x * 45 / 100;
+  hip = waveCenter + x * 45 / 100;
   knee = 90 - y * 90 / 100;
 }
 
@@ -46,13 +48,18 @@ inline void tick(uint32_t now, uint32_t motorDelayMs, void (*writeAngle)(uint8_t
   expire(now);
   // Keep servicing HTTP between writes, including the final delay before unlocking.
   if (phase == Idle || phase == Waiting || now - lastWrite < motorDelayMs) return;
-  const bool stand = phase == Standing;
-  const bool follow = phase == Tracking;
-  // Channel order from ServoName: R1 R2 L1 L2 R4 R3 L3 L4.
-  const int targets[] = {
-    follow ? hip : 135, stand ? 45 : 60, 45, stand ? 135 : 120,
-    stand ? 0 : 78, follow ? knee : 180, 0, stand ? 180 : 102
-  };
+  int targets[8];
+  for (uint8_t i = 0; i < 8; ++i) targets[i] = standAngles[i];
+  if (phase != Standing) {
+    targets[backRight.hip] = 60;
+    targets[backRight.leg] = 78;
+    targets[backLeft.hip] = 120;
+    targets[backLeft.leg] = 102;
+  }
+  if (phase == Tracking) {
+    targets[frontRight.hip] = hip;
+    targets[frontRight.leg] = knee;
+  }
   bool settled = true;
   // Rotate the first channel so a moving hip cannot starve the knee.
   const uint8_t first = nextChannel;
@@ -60,7 +67,7 @@ inline void tick(uint32_t now, uint32_t motorDelayMs, void (*writeAngle)(uint8_t
     const uint8_t i = (first + offset) % 8;
     // An interrupted sit may start from REST or a manually adjusted pose.
     // Hold the support legs where they are until the front foot is down.
-    if (phase == Lowering && i != 0 && i != 5) continue;
+    if (phase == Lowering && i != frontRight.hip && i != frontRight.leg) continue;
     const int delta = targets[i] - position[i];
     if (!delta) continue;
     if (now - lastStep[i] < 25) {
