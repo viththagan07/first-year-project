@@ -69,15 +69,15 @@ void runWalkBackward();
 void runTurnLeft();
 void runTurnRight();
 
-// Left and right are from the robot's perspective. Keep the physical channel
-// numbers above stable for GPIOs, subtrim and manual motor commands.
+// The wiring labels use the view facing the OLED. L2 is on the viewer's
+// left and R2 on the right. Keep the channel numbers stable for calibration.
 struct Limb {
   ServoName hip, leg;
   int8_t forwardSign, liftDegrees;
 
   void swingHip(bool forward) const {
-    // Shift the whole stroke away from an endpoint. R2 stands at 0 degrees,
-    // so clipping a symmetric stroke there would lose half its travel.
+    // Shift the whole stroke inward if a saved hip angle is near an endpoint.
+    // Clipping one side of the stroke would shorten the step.
     constexpr int halfStride = 8;
     const int center = constrain((int)standAngles[hip], halfStride, 180 - halfStride);
     setServoAngle(hip, center + (forward ? halfStride : -halfStride) * forwardSign);
@@ -87,8 +87,8 @@ struct Limb {
   void plant() const { setServoAngle(leg, standAngles[leg]); }
 };
 
-// On this assembly, a forward hip swing increases the left angles and
-// decreases the right angles. The foot lifts are independent of travel.
+// On this assembly, a forward hip swing increases the L angles and
+// decreases the R angles. The foot lifts are independent of travel.
 //                          hip leg  forward  lift
 constexpr Limb frontLeft  = {L2, L4,     1,   -12};
 constexpr Limb frontRight = {R2, R4,    -1,    12};

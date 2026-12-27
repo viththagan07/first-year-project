@@ -136,21 +136,28 @@ int servoTargets[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
 
 // Absolute slider angles before subtrim, in ServoName order.
 //                        R1  R2  L1  L2  R4   R3  L3   L4
-uint8_t standAngles[8] = {60,  0, 27, 10, 31, 138,  7, 147};
+uint8_t standAngles[8] = {60, 34, 27, 10, 31, 138,  7, 135};
+constexpr char STAND_KEY[] = "standV2";
 
 void loadStandAngles() {
   // Only a complete pose saved by this controller overrides the defaults.
-  // The old l2Stand key is already accounted for in the measured 10 degrees.
+  // Ignore the old l2Stand key. Each entry is already an absolute angle.
   Preferences prefs;
   if (!prefs.begin("sesame-servo", true)) return;
+  const bool legacy = !prefs.isKey(STAND_KEY);
+  const char* key = legacy ? "standV1" : STAND_KEY;
   uint8_t saved[8];
-  const bool complete = prefs.getBytesLength("standV1") == sizeof(saved) &&
-      prefs.getBytes("standV1", saved, sizeof(saved)) == sizeof(saved);
+  const bool complete = prefs.getBytesLength(key) == sizeof(saved) &&
+      prefs.getBytes(key, saved, sizeof(saved)) == sizeof(saved);
   prefs.end();
   if (!complete) return;
   for (uint8_t angle : saved) {
     if (angle > 180) return;
   }
+  // R2 was remounted. Retire only the old factory pose. A later explicit
+  // save under STAND_KEY still wins, even if the user chooses 0 for R2.
+  constexpr uint8_t previousStand[8] = {60, 0, 27, 10, 31, 138, 7, 147};
+  if (legacy && memcmp(saved, previousStand, sizeof(saved)) == 0) return;
   memcpy(standAngles, saved, sizeof(saved));
 }
 
@@ -181,7 +188,7 @@ void handleSaveStand() {
   if (memcmp(next, standAngles, sizeof(next)) != 0) {
     Preferences prefs;
     if (!prefs.begin("sesame-servo", false) ||
-        prefs.putBytes("standV1", next, sizeof(next)) != sizeof(next)) {
+        prefs.putBytes(STAND_KEY, next, sizeof(next)) != sizeof(next)) {
       server.send(500, "text/plain", "Could not save the standing pose.");
       return;
     }

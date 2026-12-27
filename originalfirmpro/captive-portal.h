@@ -571,6 +571,7 @@ R"rawliteral(        <div style="margin-top: 15px;">
   <div id="motorControlPanel" class="settings-panel">
     <div class="settings-content">
       <h3>Manual Motor Control</h3>
+      <p style="font-size:13px">Face the OLED. L2 is on your left and R2 is on your right.</p>
       <div class="lock-indicator" id="lockIndicator">Locked during animations</div>
       <p id="motorStatus" role="status" style="font-size:13px"></p>
       
