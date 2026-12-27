@@ -87,12 +87,13 @@ struct Limb {
   void plant() const { setServoAngle(leg, standAngles[leg]); }
 };
 
-// Start with short lifts toward mid-travel from the measured standing angles.
+// On this assembly, a forward hip swing increases the left angles and
+// decreases the right angles. The foot lifts are independent of travel.
 //                          hip leg  forward  lift
-constexpr Limb frontLeft  = {L2, L4,    -1,   -12};
-constexpr Limb frontRight = {R2, R4,     1,    12};
-constexpr Limb backLeft   = {L1, L3,    -1,    12};
-constexpr Limb backRight  = {R1, R3,     1,   -12};
+constexpr Limb frontLeft  = {L2, L4,     1,   -12};
+constexpr Limb frontRight = {R2, R4,    -1,    12};
+constexpr Limb backLeft   = {L1, L3,     1,    12};
+constexpr Limb backRight  = {R1, R3,    -1,   -12};
 
 // ====== POSES ======
 inline void runRestPose() {
@@ -402,11 +403,11 @@ inline void runCrabPose() {
 }
 
 // --- MOVEMENT ANIMATIONS ---
-// Both sides stride together for walking. For a turn, the inside pair
-// strides backward while the outside pair strides forward.
+// Reverse straight travel while retaining the original left/right turn
+// pulses. Keep the command name intact so release and direction changes work.
 inline void runGait(const String& cmd, bool testCycle = false) {
-  const bool leftForward = cmd == "forward" || cmd == "right";
-  const bool rightForward = cmd == "forward" || cmd == "left";
+  const bool leftForward = cmd == "forward" || cmd == "left";
+  const bool rightForward = cmd == "forward" || cmd == "right";
   setFaceWithMode("walk", FACE_ANIM_LOOP);
 
   // Establish support even if the previous command was Rest.

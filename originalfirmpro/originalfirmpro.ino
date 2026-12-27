@@ -57,6 +57,9 @@ WebServer server(80);
 
 // Global state for animations
 String currentCommand = "";
+bool timedWalkActive = false;
+uint32_t walkTestStarted = 0;
+constexpr uint32_t WALK_TEST_MS = 15000;
 String currentFaceName = "default";
 const unsigned char* const* currentFaceFrames = nullptr;
 uint8_t currentFaceFrameCount = 0;
@@ -359,6 +362,12 @@ void handlePaw() {
 
 #endif
 void handleCommandWeb() {
+  if (timedWalkActive) {
+    // A controller input stops the USB test. Don't queue a second movement.
+    currentCommand = "";
+    server.send(200, "text/plain", "Walk test stopped");
+    return;
+  }
 #if SESAME_ENABLE_PAW_CONTROL
   if (PawControl::busy()) {
     if (server.hasArg("stop")) {
@@ -418,6 +427,10 @@ void handleGetSettings() {
 }
 
 void handleSetSettings() {
+  if (timedWalkActive) {
+    server.send(409, "text/plain", "Stop the walk test first");
+    return;
+  }
   if (server.hasArg("frameDelay")) frameDelay = server.arg("frameDelay").toInt();
   if (server.hasArg("walkCycles")) walkCycles = server.arg("walkCycles").toInt();
   if (server.hasArg("motorCurrentDelay")) motorCurrentDelay = server.arg("motorCurrentDelay").toInt();
@@ -535,7 +548,7 @@ void handleApiCommand() {
   }
   
   // Execute command
-  if (command == "stop") {
+  if (command == "stop" || timedWalkActive) {
 #if SESAME_ENABLE_PAW_CONTROL
     PawControl::stop();
 #endif
@@ -981,7 +994,9 @@ void loop() {
           return;
         }
         recordInput();
-        if (strcmp(command_buffer, "test forward") == 0) {
+        const bool timed = strcmp(command_buffer, "test forward 15") == 0 ||
+                           strcmp(command_buffer, "test backward 15") == 0;
+        if (timed || strcmp(command_buffer, "test forward") == 0 || strcmp(command_buffer, "test backward") == 0) {
           buffer_pos = 0;
           for (int i = 0; i < 8; ++i) {
             if (servoTargets[i] != standAngles[i] || currentCommand.length()) {
@@ -989,9 +1004,20 @@ void loop() {
               return;
             }
           }
+          if (timed && (motorCurrentDelay < 0 || motorCurrentDelay > 50 || frameDelay < 1 || frameDelay > 1000)) {
+            Serial.println(F("TEST cancelled: restore normal walking delays first"));
+            return;
+          }
           exitIdle();
-          currentCommand = "forward";
-          runGait("forward", true);
+          const String direction = command_buffer[5] == 'f' ? "forward" : "backward";
+          currentCommand = direction;
+          if (timed) {
+            Serial.printf("TEST %s 15 s\n", direction.c_str());
+            walkTestStarted = millis();
+            timedWalkActive = true;
+          }
+          runGait(direction, !timed);
+          timedWalkActive = false;
           if (!currentCommand.length()) reportServoPwm("returned");
           Serial.println(F("TEST done"));
           return;
@@ -1310,16 +1336,28 @@ void setServoAngle(uint8_t channel, int angle) {
 
 bool pressingCheck(String cmd, int ms) {
   unsigned long start = millis();
-  while (millis() - start < ms) {
+  do {
     server.handleClient();
     dnsServer.processNextRequest();
     updateAnimatedFace();
+    if (timedWalkActive) {
+      // Ignore the second half of CRLF. Any further input aborts the run.
+      while (Serial.available()) {
+        int c = Serial.read();
+        if (c != '\r' && c != '\n') currentCommand = "";
+      }
+      const uint32_t elapsed = millis() - walkTestStarted;
+      if (elapsed >= WALK_TEST_MS || !Serial || currentCommand != cmd) {
+        currentCommand = "";
+        Serial.printf("TEST stopped at %lu ms\n", (unsigned long)elapsed);
+      }
+    }
     if (currentCommand != cmd) {
       runStandPose(1);
       return false;
     }
     yield();
-  }
+  } while (millis() - start < ms);
   return true;
 }
 
